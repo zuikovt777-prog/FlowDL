@@ -32,18 +32,29 @@ class DownloadRepository(
     val allDownloads: Flow<List<DownloadEntity>> = dao.observeAll()
     val activeDownloads: Flow<List<DownloadEntity>> = dao.observeActive()
 
-    suspend fun fetchMediaInfo(url: String): MediaInfo = engine.fetchMediaInfo(url)
+    suspend fun fetchMediaInfo(url: String): MediaInfo {
+        val settings = settingsRepository.settings.first()
+        return engine.fetchMediaInfo(
+            url = url,
+            useCookies = settings.useCookies,
+            forceIpv4 = settings.forceIpv4
+        )
+    }
 
     suspend fun getYtDlpVersion(): String = engine.getVersion()
 
     suspend fun updateYtDlp(channel: UpdateChannelOption): String = engine.updateYtDlp(channel)
+
+    suspend fun clearYtDlpCache(): String = engine.clearCache()
 
     suspend fun enqueueDownload(options: DownloadOptions): String {
         val id = UUID.randomUUID().toString()
         val settings = settingsRepository.settings.first()
         val resolvedOptions = options.copy(
             saveTreeUri = options.saveTreeUri ?: settings.saveTreeUri,
-            savePathLabel = if (options.saveTreeUri != null) options.savePathLabel else settings.savePathLabel
+            savePathLabel = if (options.saveTreeUri != null) options.savePathLabel else settings.savePathLabel,
+            forceIpv4 = options.forceIpv4 || settings.forceIpv4,
+            useCookies = options.useCookies || settings.useCookies
         )
         val summary = DownloadOptionsSerializer.buildSummary(resolvedOptions)
         val entity = DownloadEntity(
@@ -139,49 +150,81 @@ class DownloadRepository(
         try {
             engine.ensureInitialized()
 
+            // Always respect the latest cookies/IPv4 toggle on retry
+            val latestSettings = settingsRepository.settings.first()
+            val effectiveOptions = options.copy(
+                useCookies = options.useCookies || latestSettings.useCookies,
+                forceIpv4 = options.forceIpv4 || latestSettings.forceIpv4
+            )
+
             // Refresh title/thumbnail if task was queued without pre-fetch
-            if (options.title.isBlank()) {
+            if (effectiveOptions.title.isBlank()) {
                 runCatching {
-                    val info = engine.fetchMediaInfo(options.url)
+                    val info = engine.fetchMediaInfo(
+                        url = effectiveOptions.url,
+                        useCookies = effectiveOptions.useCookies,
+                        forceIpv4 = effectiveOptions.forceIpv4
+                    )
                     dao.updateMetadata(id, info.title, info.uploader, info.thumbnailUrl)
                 }
             }
 
-            val request = engine.buildDownloadRequest(options, stagingDir)
-            var lastDbUpdate = 0L
+            val runExecute = { useFallbackClient: Boolean ->
+                val request = engine.buildDownloadRequest(effectiveOptions, stagingDir, useFallbackClient)
+                var lastDbUpdate = 0L
 
-            YoutubeDL.getInstance().execute(request, id) { progress, etaInSeconds, line ->
-                if (pauseRequestedIds.contains(id) || cancelRequestedIds.contains(id)) return@execute
+                YoutubeDL.getInstance().execute(request, id) { progress, etaInSeconds, line ->
+                    if (pauseRequestedIds.contains(id) || cancelRequestedIds.contains(id)) return@execute
 
-                val cleanLine = line.orEmpty().trim()
-                val isProcessing = cleanLine.contains("[Merger]", ignoreCase = true) ||
-                    cleanLine.contains("[ExtractAudio]", ignoreCase = true) ||
-                    cleanLine.contains("[VideoConvertor]", ignoreCase = true) ||
-                    cleanLine.contains("[EmbedThumbnail]", ignoreCase = true) ||
-                    cleanLine.contains("[Metadata]", ignoreCase = true) ||
-                    cleanLine.contains("[VideoRemuxer]", ignoreCase = true) ||
-                    cleanLine.contains("ffmpeg", ignoreCase = true)
+                    val cleanLine = line.orEmpty().trim()
+                    val isProcessing = cleanLine.contains("[Merger]", ignoreCase = true) ||
+                        cleanLine.contains("[ExtractAudio]", ignoreCase = true) ||
+                        cleanLine.contains("[VideoConvertor]", ignoreCase = true) ||
+                        cleanLine.contains("[EmbedThumbnail]", ignoreCase = true) ||
+                        cleanLine.contains("[Metadata]", ignoreCase = true) ||
+                        cleanLine.contains("[VideoRemuxer]", ignoreCase = true) ||
+                        cleanLine.contains("ffmpeg", ignoreCase = true)
 
-                val clampedProgress = progress.coerceIn(0f, 100f)
-                val now = System.currentTimeMillis()
-                if (now - lastDbUpdate > 300 || clampedProgress >= 99.5f || isProcessing) {
-                    lastDbUpdate = now
-                    val currentStatus = if (isProcessing) DownloadStatus.PROCESSING else DownloadStatus.DOWNLOADING
-                    val statusLine = when {
-                        cleanLine.contains("[VideoConvertor]", ignoreCase = true) -> "Перекодирование FPS (FFmpeg)..."
-                        cleanLine.contains("[Merger]", ignoreCase = true) -> "Склейка видео и аудио..."
-                        cleanLine.contains("[ExtractAudio]", ignoreCase = true) -> "Извлечение и кодирование аудио..."
-                        cleanLine.contains("[EmbedThumbnail]", ignoreCase = true) -> "Встраивание обложки..."
-                        cleanLine.contains("[Metadata]", ignoreCase = true) -> "Запись метаданных..."
-                        cleanLine.contains("[VideoRemuxer]", ignoreCase = true) -> "Перепаковка контейнера..."
-                        else -> cleanLine.take(120)
-                    }
-                    onProgressUpdate(entity.title, clampedProgress, etaInSeconds, statusLine)
-                    runCatching {
-                        kotlinx.coroutines.runBlocking {
-                            dao.updateProgress(id, currentStatus, clampedProgress, etaInSeconds, statusLine)
+                    val clampedProgress = progress.coerceIn(0f, 100f)
+                    val now = System.currentTimeMillis()
+                    if (now - lastDbUpdate > 300 || clampedProgress >= 99.5f || isProcessing) {
+                        lastDbUpdate = now
+                        val currentStatus = if (isProcessing) DownloadStatus.PROCESSING else DownloadStatus.DOWNLOADING
+                        val statusLine = when {
+                            cleanLine.contains("[VideoConvertor]", ignoreCase = true) -> "Перекодирование FPS (FFmpeg)..."
+                            cleanLine.contains("[Merger]", ignoreCase = true) -> "Склейка видео и аудио..."
+                            cleanLine.contains("[ExtractAudio]", ignoreCase = true) -> "Извлечение и кодирование аудио..."
+                            cleanLine.contains("[EmbedThumbnail]", ignoreCase = true) -> "Встраивание обложки..."
+                            cleanLine.contains("[Metadata]", ignoreCase = true) -> "Запись метаданных..."
+                            cleanLine.contains("[VideoRemuxer]", ignoreCase = true) -> "Перепаковка контейнера..."
+                            else -> cleanLine.take(120)
+                        }
+                        onProgressUpdate(entity.title, clampedProgress, etaInSeconds, statusLine)
+                        runCatching {
+                            kotlinx.coroutines.runBlocking {
+                                dao.updateProgress(id, currentStatus, clampedProgress, etaInSeconds, statusLine)
+                            }
                         }
                     }
+                }
+            }
+
+            try {
+                runExecute(false)
+            } catch (firstErr: Exception) {
+                val shouldRetry = engine.isRetryableYouTubeRestriction(firstErr.message) &&
+                    !pauseRequestedIds.contains(id) &&
+                    !cancelRequestedIds.contains(id)
+                if (shouldRetry) {
+                    val retryMsg = "Обход ограничения YouTube: повторная попытка..."
+                    onProgressUpdate(entity.title, 0f, -1L, retryMsg)
+                    dao.updateProgress(id, DownloadStatus.DOWNLOADING, 0f, -1L, retryMsg)
+                    if (firstErr.message.orEmpty().contains("403", ignoreCase = true)) {
+                        runCatching { engine.clearCache() }
+                    }
+                    runExecute(true)
+                } else {
+                    throw firstErr
                 }
             }
 
@@ -305,7 +348,13 @@ class DownloadRepository(
             msg.contains("destroyed", ignoreCase = true) -> "Загрузка остановлена"
             msg.contains("Video unavailable", ignoreCase = true) -> "Видео недоступно или удалено"
             msg.contains("Private video", ignoreCase = true) -> "Это приватное видео"
-            msg.contains("Sign in to confirm", ignoreCase = true) -> "YouTube запросил подтверждение возраста/входа"
+            msg.contains("Sign in to confirm your age", ignoreCase = true) ||
+                msg.contains("confirm your age", ignoreCase = true) ||
+                msg.contains("age-restricted", ignoreCase = true) ->
+                "YouTube запросил проверку возраста. Войдите в аккаунт в Настройках → Cookies YouTube и повторите загрузку."
+            msg.contains("Sign in to confirm", ignoreCase = true) ||
+                msg.contains("not a bot", ignoreCase = true) ->
+                "YouTube запросил подтверждение входа. Подключите cookies в Настройках → Cookies YouTube (или смените сервер VPN)."
             msg.contains("Unable to resolve host", ignoreCase = true) ||
                 msg.contains("Network is unreachable", ignoreCase = true) -> "Нет подключения к интернету"
             msg.contains("No space left", ignoreCase = true) -> "Недостаточно свободного места на устройстве"

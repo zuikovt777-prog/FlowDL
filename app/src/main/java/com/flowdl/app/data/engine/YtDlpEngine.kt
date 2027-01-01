@@ -14,14 +14,17 @@ import com.flowdl.app.data.model.VideoContainer
 import com.flowdl.app.data.model.VideoResolution
 import com.flowdl.app.data.model.VideoStreamOption
 import com.flowdl.app.data.model.AudioStreamOption
+import com.flowdl.app.util.CookiesHelper
 import com.yausername.ffmpeg.FFmpeg
 import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import kotlin.math.roundToInt
@@ -59,51 +62,114 @@ class YtDlpEngine(private val context: Context) {
         }.getOrDefault("Не инициализировано")
     }
 
-    suspend fun updateYtDlp(channel: UpdateChannelOption): String {
+    suspend fun updateYtDlp(channel: UpdateChannelOption, timeoutMs: Long = 60_000L): String {
+        ensureInitialized()
+        return try {
+            withTimeout(timeoutMs) {
+                withContext(Dispatchers.IO) {
+                    val ytChannel = when (channel) {
+                        UpdateChannelOption.STABLE -> YoutubeDL.UpdateChannel.STABLE
+                        UpdateChannelOption.NIGHTLY -> YoutubeDL.UpdateChannel.NIGHTLY
+                    }
+                    val status = YoutubeDL.getInstance().updateYoutubeDL(context, ytChannel)
+                    when (status) {
+                        YoutubeDL.UpdateStatus.DONE -> "yt-dlp успешно обновлён (${channel.label})"
+                        YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Установлена актуальная версия (${channel.label})"
+                        null -> "Не удалось определить статус обновления"
+                    }
+                }
+            }
+        } catch (_: TimeoutCancellationException) {
+            throw IllegalStateException("Превышено время ожидания (60 с). Попробуйте временно отключить VPN или сменить сервер.")
+        }
+    }
+
+    suspend fun clearCache(): String {
         ensureInitialized()
         return withContext(Dispatchers.IO) {
-            val ytChannel = when (channel) {
-                UpdateChannelOption.STABLE -> YoutubeDL.UpdateChannel.STABLE
-                UpdateChannelOption.NIGHTLY -> YoutubeDL.UpdateChannel.NIGHTLY
+            val request = YoutubeDLRequest("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            request.addOption("--rm-cache-dir")
+            request.addOption("--skip-download")
+            request.addOption("--simulate")
+            runCatching {
+                YoutubeDL.getInstance().execute(request, "rmcache_${System.currentTimeMillis()}")
             }
-            val status = YoutubeDL.getInstance().updateYoutubeDL(context, ytChannel)
-            when (status) {
-                YoutubeDL.UpdateStatus.DONE -> "yt-dlp успешно обновлён (${channel.label})"
-                YoutubeDL.UpdateStatus.ALREADY_UP_TO_DATE -> "Установлена актуальная версия (${channel.label})"
-                null -> "Не удалось определить статус обновления"
+            "Кэш yt-dlp очищен"
+        }
+    }
+
+    suspend fun fetchMediaInfo(
+        url: String,
+        useCookies: Boolean = false,
+        forceIpv4: Boolean = false
+    ): MediaInfo {
+        ensureInitialized()
+        return withContext(Dispatchers.IO) {
+            try {
+                executeFetchMediaInfo(url, useCookies, forceIpv4, useFallbackClient = false)
+            } catch (firstErr: Exception) {
+                if (isRetryableYouTubeRestriction(firstErr.message)) {
+                    executeFetchMediaInfo(url, useCookies, forceIpv4, useFallbackClient = true)
+                } else {
+                    throw firstErr
+                }
             }
         }
     }
 
-    suspend fun fetchMediaInfo(url: String): MediaInfo {
-        ensureInitialized()
-        return withContext(Dispatchers.IO) {
-            val request = YoutubeDLRequest(url)
-            request.addOption("--dump-single-json")
-            request.addOption("--flat-playlist")
-            request.addOption("--no-warnings")
-            request.addOption("--skip-download")
-            request.addOption("--geo-bypass")
+    private fun executeFetchMediaInfo(
+        url: String,
+        useCookies: Boolean,
+        forceIpv4: Boolean,
+        useFallbackClient: Boolean
+    ): MediaInfo {
+        val request = YoutubeDLRequest(url)
+        request.addOption("--dump-single-json")
+        request.addOption("--flat-playlist")
+        request.addOption("--no-warnings")
+        request.addOption("--skip-download")
+        if (forceIpv4) {
+            request.addOption("-4")
+        }
+        if (useFallbackClient) {
+            request.addOption("--extractor-args", "youtube:player_client=web_embedded,tv,web")
+        }
+        applyCookiesIfAvailable(request, useCookies)
 
-            val response = YoutubeDL.getInstance().execute(request, "info_${System.currentTimeMillis()}")
-            val raw = response.out.trim()
-            if (raw.isBlank()) {
-                throw IllegalStateException("yt-dlp вернул пустой ответ. Проверьте ссылку.")
-            }
+        val response = YoutubeDL.getInstance().execute(request, "info_${System.currentTimeMillis()}")
+        val raw = response.out.trim()
+        if (raw.isBlank()) {
+            throw IllegalStateException("yt-dlp вернул пустой ответ. Проверьте ссылку.")
+        }
 
-            // Extract last valid JSON line if any extra output appears
-            val jsonLine = raw.lineSequence()
-                .map { it.trim() }
-                .lastOrNull { it.startsWith("{") && it.endsWith("}") }
-                ?: raw
+        // Extract last valid JSON line if any extra output appears
+        val jsonLine = raw.lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.startsWith("{") && it.endsWith("}") }
+            ?: raw
 
-            parseMediaInfo(url, JSONObject(jsonLine))
+        return parseMediaInfo(url, JSONObject(jsonLine))
+    }
+
+    fun isRetryableYouTubeRestriction(message: String?): Boolean {
+        val msg = message.orEmpty()
+        return msg.contains("403", ignoreCase = true) ||
+            msg.contains("Sign in to confirm", ignoreCase = true) ||
+            msg.contains("confirm your age", ignoreCase = true) ||
+            msg.contains("age-restricted", ignoreCase = true) ||
+            msg.contains("not a bot", ignoreCase = true)
+    }
+
+    private fun applyCookiesIfAvailable(request: YoutubeDLRequest, useCookies: Boolean) {
+        if (useCookies && CookiesHelper.hasCookies(context)) {
+            request.addOption("--cookies", CookiesHelper.getCookiesFile(context).absolutePath)
         }
     }
 
     fun buildDownloadRequest(
         options: DownloadOptions,
-        stagingDir: File
+        stagingDir: File,
+        useFallbackClient: Boolean = false
     ): YoutubeDLRequest {
         stagingDir.mkdirs()
         val request = YoutubeDLRequest(options.url)
@@ -111,8 +177,17 @@ class YtDlpEngine(private val context: Context) {
         request.addOption("--continue")
         request.addOption("--no-warnings")
         request.addOption("--newline")
-        request.addOption("--geo-bypass")
         request.addOption("--no-mtime")
+        request.addOption("--retries", "5")
+        request.addOption("--fragment-retries", "5")
+        request.addOption("--retry-sleep", "1")
+        if (options.forceIpv4) {
+            request.addOption("-4")
+        }
+        if (useFallbackClient) {
+            request.addOption("--extractor-args", "youtube:player_client=web_embedded,tv,web")
+        }
+        applyCookiesIfAvailable(request, options.useCookies)
         request.addOption("-P", stagingDir.absolutePath)
 
         // Output filename template
@@ -230,20 +305,39 @@ class YtDlpEngine(private val context: Context) {
             fpsLimit = if (options.fpsMode == FpsMode.ORIGINAL) options.streamFpsLimit else null,
             preferMp4Compatible = preferMp4
         )
-        val audioSelector = when (options.audioBitrate) {
-            AudioBitrate.BEST -> "bestaudio"
-            else -> "bestaudio[abr<=${options.audioBitrate.kbps}]/bestaudio"
-        }
-        val combinedSelector = "$videoSelector+$audioSelector/best"
+        val audioSelector = buildAudioStreamSelector(
+            bitrate = options.audioBitrate,
+            preferM4a = preferMp4
+        )
+        val heightFilter = options.resolution.maxHeight?.let { "[height<=$it]" }.orEmpty()
+        // Parentheses are REQUIRED in yt-dlp because '+' binds tighter than '/'.
+        // Without them, "bestvideo[ext=mp4]/bestvideo+bestaudio" downloads VIDEO ONLY!
+        val combinedSelector = "($videoSelector)+($audioSelector)/best$heightFilter/best"
         request.addOption("-f", combinedSelector)
 
         if (options.fpsMode == FpsMode.REENCODE) {
             applyFpsReencode(request, options.videoContainer, options.customReencodeFps, options.resolution, includeAudio = true)
         } else {
             request.addOption("--merge-output-format", options.videoContainer.ext)
-            if (options.audioBitrate != AudioBitrate.BEST && options.videoContainer == VideoContainer.MP4) {
-                // Keep fast stream copy by default; prefer matching audio bitrate from YouTube streams
-                request.addOption("-S", "res,fps,abr:${options.audioBitrate.kbps}")
+        }
+    }
+
+    private fun buildAudioStreamSelector(
+        bitrate: AudioBitrate,
+        preferM4a: Boolean
+    ): String {
+        val abrFilter = bitrate.kbps?.let { "[abr<=$it]" }.orEmpty()
+        return if (preferM4a) {
+            if (abrFilter.isNotEmpty()) {
+                "bestaudio[ext=m4a]$abrFilter/bestaudio[ext=m4a]/bestaudio$abrFilter/bestaudio"
+            } else {
+                "bestaudio[ext=m4a]/bestaudio"
+            }
+        } else {
+            if (abrFilter.isNotEmpty()) {
+                "bestaudio$abrFilter/bestaudio"
+            } else {
+                "bestaudio"
             }
         }
     }

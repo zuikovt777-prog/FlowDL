@@ -129,7 +129,9 @@ data class DownloadOptions(
     val embedThumbnail: Boolean = true,
     val embedMetadata: Boolean = true,
     val saveTreeUri: String? = null,
-    val savePathLabel: String = "Downloads/FlowDL"
+    val savePathLabel: String = "Downloads/FlowDL",
+    val forceIpv4: Boolean = false,
+    val useCookies: Boolean = false
 )
 
 data class AppSettings(
@@ -149,8 +151,11 @@ data class AppSettings(
     val savePathLabel: String = "Downloads/FlowDL",
     val dynamicColors: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
-    val updateChannel: UpdateChannelOption = UpdateChannelOption.STABLE,
-    val maxConcurrentDownloads: Int = 1
+    val updateChannel: UpdateChannelOption = UpdateChannelOption.NIGHTLY,
+    val maxConcurrentDownloads: Int = 1,
+    val forceIpv4: Boolean = false,
+    val useCookies: Boolean = false,
+    val cookiesInfo: String = ""
 )
 
 enum class ThemeMode(val label: String) {

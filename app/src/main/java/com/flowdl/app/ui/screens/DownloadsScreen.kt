@@ -2,6 +2,7 @@ package com.flowdl.app.ui.screens
 
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,8 +18,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.AudioFile
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -108,14 +111,16 @@ fun DownloadsScreen(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Row(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 DownloadsFilter.entries.forEach { item ->
                     FilterChip(
                         selected = filter == item,
                         onClick = { filter = item },
-                        label = { Text(item.label, maxLines = 1) }
+                        label = { Text(item.label, maxLines = 1, softWrap = false) }
                     )
                 }
             }
@@ -350,6 +355,21 @@ private fun DownloadItemCard(
                         }
                     }
                     DownloadStatus.FAILED, DownloadStatus.CANCELLED -> {
+                        val needsAuth = item.errorMessage.orEmpty().let { msg ->
+                            msg.contains("возраст", ignoreCase = true) ||
+                                msg.contains("cookies", ignoreCase = true) ||
+                                msg.contains("вход", ignoreCase = true)
+                        }
+                        if (needsAuth) {
+                            val ctx = LocalContext.current
+                            TextButton(onClick = {
+                                ctx.startActivity(android.content.Intent(ctx, com.flowdl.app.YouTubeLoginActivity::class.java))
+                            }) {
+                                Icon(Icons.Rounded.AccountCircle, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Войти")
+                            }
+                        }
                         TextButton(onClick = onResume) {
                             Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))

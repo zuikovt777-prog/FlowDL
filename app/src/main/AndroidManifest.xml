@@ -52,6 +52,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".YouTubeLoginActivity"
+            android:exported="false"
+            android:label="Вход в YouTube"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".service.DownloadService"
             android:exported="false"

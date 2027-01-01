@@ -23,6 +23,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Restore
@@ -37,7 +38,9 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
@@ -63,9 +66,12 @@ import com.flowdl.app.data.model.UpdateChannelOption
 import com.flowdl.app.data.model.VideoContainer
 import com.flowdl.app.data.model.VideoResolution
 import com.flowdl.app.data.prefs.SettingsRepository
+import com.flowdl.app.YouTubeLoginActivity
 import com.flowdl.app.ui.components.SectionTitle
 import com.flowdl.app.ui.components.SwitchSettingRow
+import com.flowdl.app.util.CookiesHelper
 import com.flowdl.app.util.StorageHelper
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
@@ -81,6 +87,7 @@ fun SettingsScreen(
 
     var ytDlpVersion by remember { mutableStateOf("...") }
     var isUpdating by remember { mutableStateOf(false) }
+    var updateJob by remember { mutableStateOf<Job?>(null) }
     var updateStatus by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -104,6 +111,29 @@ fun SettingsScreen(
                 }
             }
         }
+    }
+
+    val cookiesPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching { CookiesHelper.importFromUri(context, uri) }
+                .onSuccess { count ->
+                    scope.launch {
+                        settingsRepository.update {
+                            it.copy(useCookies = true, cookiesInfo = "cookies.txt ($count шт.)")
+                        }
+                    }
+                    Toast.makeText(context, "Cookies импортированы ($count шт.)", Toast.LENGTH_SHORT).show()
+                }
+                .onFailure { err ->
+                    Toast.makeText(context, err.message ?: "Ошибка импорта cookies", Toast.LENGTH_LONG).show()
+                }
+        }
+    }
+
+    val hasCookiesFile = remember(settings.useCookies, settings.cookiesInfo) {
+        CookiesHelper.hasCookies(context)
     }
 
     Column(
@@ -274,6 +304,69 @@ fun SettingsScreen(
             }
         }
 
+        // YouTube Cookies / Age verification card
+        SettingsCard {
+            SectionTitle("Cookies YouTube (18+ / вход)", icon = Icons.Rounded.AccountCircle)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = if (hasCookiesFile) {
+                    "Сохранено: ${settings.cookiesInfo.ifBlank { "youtube_cookies.txt" }}"
+                } else {
+                    "Нужно только для видео с проверкой возраста или если YouTube просит подтвердить, что вы не бот."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (hasCookiesFile) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(10.dp))
+
+            SwitchSettingRow(
+                title = "Использовать cookies при загрузке",
+                checked = settings.useCookies && hasCookiesFile,
+                onCheckedChange = { checked ->
+                    if (checked && !hasCookiesFile) {
+                        Toast.makeText(context, "Сначала войдите в YouTube или импортируйте cookies.txt", Toast.LENGTH_SHORT).show()
+                    } else {
+                        scope.launch { settingsRepository.update { it.copy(useCookies = checked) } }
+                    }
+                }
+            )
+
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = { context.startActivity(Intent(context, YouTubeLoginActivity::class.java)) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(if (hasCookiesFile) "Обновить вход" else "Войти в YouTube")
+                }
+                OutlinedButton(
+                    onClick = { cookiesPicker.launch(arrayOf("text/plain", "*/*")) },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("cookies.txt")
+                }
+            }
+
+            if (hasCookiesFile) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = {
+                        CookiesHelper.clearCookies(context)
+                        scope.launch {
+                            settingsRepository.update { it.copy(useCookies = false, cookiesInfo = "") }
+                        }
+                        Toast.makeText(context, "Cookies удалены", Toast.LENGTH_SHORT).show()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Выйти и удалить cookies")
+                }
+            }
+        }
+
         // yt-dlp updater card
         SettingsCard {
             SectionTitle("Движок yt-dlp", icon = Icons.Rounded.SystemUpdate)
@@ -300,39 +393,83 @@ fun SettingsScreen(
             }
 
             Spacer(Modifier.height(12.dp))
-            Button(
-                onClick = {
-                    if (isUpdating) return@Button
-                    isUpdating = true
-                    updateStatus = null
-                    scope.launch {
-                        runCatching { repository.updateYtDlp(settings.updateChannel) }
-                            .onSuccess { msg ->
-                                updateStatus = msg
-                                ytDlpVersion = repository.getYtDlpVersion()
-                                Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
-                            }
-                            .onFailure { err ->
-                                updateStatus = "Ошибка обновления: ${err.message}"
-                            }
-                        isUpdating = false
-                    }
-                },
-                enabled = !isUpdating,
-                modifier = Modifier.fillMaxWidth()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                Button(
+                    onClick = {
+                        if (isUpdating) return@Button
+                        isUpdating = true
+                        updateStatus = "Если зависает — попробуйте временно отключить VPN"
+                        updateJob = scope.launch {
+                            runCatching { repository.updateYtDlp(settings.updateChannel) }
+                                .onSuccess { msg ->
+                                    updateStatus = msg
+                                    ytDlpVersion = repository.getYtDlpVersion()
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                                .onFailure { err ->
+                                    if (err !is kotlinx.coroutines.CancellationException) {
+                                        updateStatus = "Ошибка: ${err.message}"
+                                    }
+                                }
+                            isUpdating = false
+                            updateJob = null
+                        }
+                    },
+                    enabled = !isUpdating,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    if (isUpdating) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text("Обновление...")
+                    } else {
+                        Text("Обновить yt-dlp")
+                    }
+                }
+
                 if (isUpdating) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text("Обновление...")
-                } else {
-                    Text("Обновить yt-dlp")
+                    OutlinedButton(onClick = {
+                        updateJob?.cancel()
+                        updateJob = null
+                        isUpdating = false
+                        updateStatus = "Обновление отменено"
+                    }) {
+                        Text("Отмена")
+                    }
                 }
             }
+
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        val msg = runCatching { repository.clearYtDlpCache() }
+                            .getOrElse { "Не удалось очистить кэш: ${it.message}" }
+                        updateStatus = msg
+                        Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Очистить кэш yt-dlp")
+            }
+
+            Spacer(Modifier.height(6.dp))
+            SwitchSettingRow(
+                title = "Форсировать IPv4 (-4)",
+                subtitle = "Помогает при ошибках HTTP 403 через VPN/IPv6",
+                checked = settings.forceIpv4,
+                onCheckedChange = { checked ->
+                    scope.launch { settingsRepository.update { it.copy(forceIpv4 = checked) } }
+                }
+            )
 
             if (!updateStatus.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))

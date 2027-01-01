@@ -10,3 +10,6 @@
 .cxx
 *.jks
 *.keystore
+/apks/
+*.apk
+*cookies*.txt

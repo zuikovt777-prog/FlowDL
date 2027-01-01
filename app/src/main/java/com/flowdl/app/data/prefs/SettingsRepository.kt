@@ -43,6 +43,9 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
         val MAX_CONCURRENT = intPreferencesKey("max_concurrent")
+        val FORCE_IPV4 = booleanPreferencesKey("force_ipv4")
+        val USE_COOKIES = booleanPreferencesKey("use_cookies")
+        val COOKIES_INFO = stringPreferencesKey("cookies_info")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -63,8 +66,11 @@ class SettingsRepository(private val context: Context) {
             savePathLabel = prefs[Keys.SAVE_PATH_LABEL] ?: "Downloads/FlowDL",
             dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
             themeMode = prefs[Keys.THEME_MODE].toEnum(ThemeMode.SYSTEM),
-            updateChannel = prefs[Keys.UPDATE_CHANNEL].toEnum(UpdateChannelOption.STABLE),
-            maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 1).coerceIn(1, 3)
+            updateChannel = prefs[Keys.UPDATE_CHANNEL].toEnum(UpdateChannelOption.NIGHTLY),
+            maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 1).coerceIn(1, 3),
+            forceIpv4 = prefs[Keys.FORCE_IPV4] ?: false,
+            useCookies = prefs[Keys.USE_COOKIES] ?: false,
+            cookiesInfo = prefs[Keys.COOKIES_INFO] ?: ""
         )
     }
 
@@ -87,8 +93,11 @@ class SettingsRepository(private val context: Context) {
                 savePathLabel = prefs[Keys.SAVE_PATH_LABEL] ?: "Downloads/FlowDL",
                 dynamicColors = prefs[Keys.DYNAMIC_COLORS] ?: true,
                 themeMode = prefs[Keys.THEME_MODE].toEnum(ThemeMode.SYSTEM),
-                updateChannel = prefs[Keys.UPDATE_CHANNEL].toEnum(UpdateChannelOption.STABLE),
-                maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 1).coerceIn(1, 3)
+                updateChannel = prefs[Keys.UPDATE_CHANNEL].toEnum(UpdateChannelOption.NIGHTLY),
+                maxConcurrentDownloads = (prefs[Keys.MAX_CONCURRENT] ?: 1).coerceIn(1, 3),
+                forceIpv4 = prefs[Keys.FORCE_IPV4] ?: false,
+                useCookies = prefs[Keys.USE_COOKIES] ?: false,
+                cookiesInfo = prefs[Keys.COOKIES_INFO] ?: ""
             )
             val next = transform(current)
             prefs[Keys.DEFAULT_MODE] = next.defaultMode.name
@@ -109,6 +118,9 @@ class SettingsRepository(private val context: Context) {
             prefs[Keys.THEME_MODE] = next.themeMode.name
             prefs[Keys.UPDATE_CHANNEL] = next.updateChannel.name
             prefs[Keys.MAX_CONCURRENT] = next.maxConcurrentDownloads.coerceIn(1, 3)
+            prefs[Keys.FORCE_IPV4] = next.forceIpv4
+            prefs[Keys.USE_COOKIES] = next.useCookies
+            prefs[Keys.COOKIES_INFO] = next.cookiesInfo
         }
     }
 

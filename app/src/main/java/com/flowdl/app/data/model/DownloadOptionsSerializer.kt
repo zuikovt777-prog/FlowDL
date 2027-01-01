@@ -25,6 +25,8 @@ object DownloadOptionsSerializer {
         obj.put("embedMetadata", options.embedMetadata)
         obj.put("saveTreeUri", options.saveTreeUri ?: JSONObject.NULL)
         obj.put("savePathLabel", options.savePathLabel)
+        obj.put("forceIpv4", options.forceIpv4)
+        obj.put("useCookies", options.useCookies)
         return obj.toString()
     }
 
@@ -50,7 +52,9 @@ object DownloadOptionsSerializer {
             embedThumbnail = obj.optBoolean("embedThumbnail", true),
             embedMetadata = obj.optBoolean("embedMetadata", true),
             saveTreeUri = obj.optNullableString("saveTreeUri"),
-            savePathLabel = obj.optString("savePathLabel", "Downloads/FlowDL")
+            savePathLabel = obj.optString("savePathLabel", "Downloads/FlowDL"),
+            forceIpv4 = obj.optBoolean("forceIpv4", false),
+            useCookies = obj.optBoolean("useCookies", false)
         )
     }
 
